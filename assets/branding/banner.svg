@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">YouTube Shorts History Remover</title>
+  <desc id="desc">Banner for the Chrome extension that removes Shorts from YouTube watch history.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1f2937"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="pill" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#dc2626"/>
+      <stop offset="100%" stop-color="#991b1b"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <circle cx="1040" cy="140" r="220" fill="#ef4444" fill-opacity="0.14"/>
+  <circle cx="180" cy="540" r="170" fill="#ef4444" fill-opacity="0.10"/>
+
+  <rect x="120" y="170" width="1040" height="320" rx="22" fill="#0b1020" stroke="#374151"/>
+  <rect x="160" y="230" width="500" height="54" rx="10" fill="#111827" stroke="#374151"/>
+  <rect x="160" y="305" width="440" height="18" rx="9" fill="#374151"/>
+  <rect x="160" y="339" width="360" height="18" rx="9" fill="#374151"/>
+  <rect x="735" y="230" width="385" height="64" rx="14" fill="url(#pill)"/>
+  <text x="928" y="272" text-anchor="middle" fill="#ffffff" font-size="26" font-family="Segoe UI, Arial, sans-serif" font-weight="700">Remove Shorts</text>
+
+  <text x="120" y="96" fill="#ffffff" font-size="58" font-family="Segoe UI, Arial, sans-serif" font-weight="700">YouTube Shorts History Remover</text>
+  <text x="120" y="136" fill="#d1d5db" font-size="24" font-family="Segoe UI, Arial, sans-serif">One-click cleanup for Shorts on the YouTube Watch History page</text>
+</svg>
