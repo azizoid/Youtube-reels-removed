@@ -13,10 +13,25 @@
   };
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const MENU_OPEN_WAIT_MS = 1000;
-  const REEL_NEXT_WAIT_MS = 1000;
-  const REMOVE_APPLY_WAIT_MS = 700;
-  const SHORTS_FILTER_WAIT_MS = 1000;
+  const SHORT_ACTION_REVEAL_WAIT_MS = 250;
+  const MENU_OPEN_WAIT_MS = 1200;
+  const REEL_NEXT_WAIT_MS = 1400;
+  const REMOVE_APPLY_WAIT_MS = 1500;
+  const SHORTS_FILTER_WAIT_MS = 2000;
+  const POLL_INTERVAL_MS = 50;
+
+  async function waitForCondition(check, timeoutMs) {
+    const start = Date.now();
+
+    while (Date.now() - start < timeoutMs) {
+      if (check()) {
+        return true;
+      }
+      await sleep(POLL_INTERVAL_MS);
+    }
+
+    return check();
+  }
 
   function notifyProgress(progressState, error) {
     chrome.runtime.sendMessage({
@@ -64,7 +79,12 @@
     }
 
     shortsControl.click();
-    await sleep(SHORTS_FILTER_WAIT_MS);
+    await waitForCondition(() => {
+      return (
+        shortsControl.getAttribute("aria-selected") === "true" ||
+        Boolean(shortsControl.closest('[aria-selected="true"]'))
+      );
+    }, SHORTS_FILTER_WAIT_MS);
   }
 
   function getShortTitle(container) {
@@ -156,6 +176,17 @@
     return Array.from(uniqueContainers);
   }
 
+  function getPendingVisibleShortItems() {
+    return getVisibleShortItems().filter((item) => {
+      if (!isInViewport(item)) {
+        return false;
+      }
+
+      const shortKey = getShortKey(item);
+      return !shortKey || !state.processedShorts.has(shortKey);
+    });
+  }
+
   function findRemoveButton(container) {
     const direct = container.querySelector(
       'button[aria-label*="Remove from watch history"], button[title*="Remove from watch history"]'
@@ -225,18 +256,72 @@
     }
 
     menuButton.click();
-    await sleep(MENU_OPEN_WAIT_MS);
+    const menuOpened = await waitForCondition(() => Boolean(findRemoveMenuItem()), MENU_OPEN_WAIT_MS);
 
-    const removeItem = findRemoveMenuItem();
-    if (!removeItem) {
+    if (!menuOpened) {
       document.body.click();
       await sleep(120);
       throw new Error("Could not find 'Remove from watch history' action in the opened menu.");
     }
 
+    const removeItem = findRemoveMenuItem();
     removeItem.click();
-    await sleep(REMOVE_APPLY_WAIT_MS);
-    return true;
+    return waitForShortToDisappear(container);
+  }
+
+  async function waitForShortToDisappear(container) {
+    const removed = await waitForCondition(() => {
+      if (!container.isConnected) {
+        return true;
+      }
+
+      const rect = container.getBoundingClientRect();
+      const hidden = rect.width === 0 || rect.height === 0;
+      const noShortLink = !container.querySelector('a[href*="/shorts/"]');
+      return hidden || noShortLink;
+    }, REMOVE_APPLY_WAIT_MS);
+
+    if (!removed) {
+      await sleep(120);
+    }
+
+    return removed;
+  }
+
+  async function revealShortActions(container) {
+    container.scrollIntoView({ behavior: "auto", block: "center" });
+    container.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+
+    await waitForCondition(() => {
+      return Boolean(findRemoveButton(container) || findMenuButton(container));
+    }, SHORT_ACTION_REVEAL_WAIT_MS);
+  }
+
+  async function batchRevealShortActions(cards) {
+    for (const card of cards) {
+      if (!onHistoryPage()) {
+        throw new Error("Navigation detected: stopped to avoid clicking outside History.");
+      }
+
+      if (state.stopRequested) {
+        return;
+      }
+
+      if (!card?.isConnected) {
+        continue;
+      }
+
+      await revealShortActions(card);
+    }
+  }
+
+  function markShortRemoved(card, shortKey, title) {
+    state.lastRemovedTitle = title;
+    state.removed += 1;
+    if (shortKey) {
+      state.processedShorts.add(shortKey);
+    }
+    notifyProgress("running");
   }
 
   async function removeOneShort(container) {
@@ -244,15 +329,12 @@
       return false;
     }
 
-    container.scrollIntoView({ behavior: "auto", block: "center" });
-    container.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
-    await sleep(120);
+    await revealShortActions(container);
 
     const directRemoveButton = findRemoveButton(container);
     if (directRemoveButton) {
       directRemoveButton.click();
-      await sleep(REMOVE_APPLY_WAIT_MS);
-      return true;
+      return waitForShortToDisappear(container);
     }
 
     return clickRemoveViaMenu(container);
@@ -260,7 +342,16 @@
 
   async function processVisibleShorts() {
     let didRemove = false;
-    const shorts = getVisibleShortItems().filter((item) => isInViewport(item));
+    const shorts = getPendingVisibleShortItems();
+
+    if (shorts.length === 0) {
+      return false;
+    }
+
+    await batchRevealShortActions(shorts);
+
+    const directRemovals = [];
+    const menuRemovals = [];
 
     for (const card of shorts) {
       if (!onHistoryPage()) {
@@ -271,20 +362,76 @@
         return didRemove;
       }
 
+      if (!card?.isConnected) {
+        continue;
+      }
+
       const shortKey = getShortKey(card);
       if (shortKey && state.processedShorts.has(shortKey)) {
         continue;
       }
 
-      const removed = await removeOneShort(card);
-      if (removed) {
-        state.lastRemovedTitle = getShortTitle(card);
-        state.removed += 1;
-        if (shortKey) {
-          state.processedShorts.add(shortKey);
+      const title = getShortTitle(card);
+      const directRemoveButton = findRemoveButton(card);
+
+      if (directRemoveButton) {
+        directRemovals.push({ card, shortKey, title, directRemoveButton });
+      } else if (findMenuButton(card)) {
+        menuRemovals.push({ card, shortKey, title });
+      }
+    }
+
+    for (const entry of directRemovals) {
+      if (!entry.card?.isConnected) {
+        continue;
+      }
+
+      entry.directRemoveButton.click();
+    }
+
+    if (directRemovals.length > 0) {
+      const results = await Promise.all(
+        directRemovals.map(async (entry) => {
+          if (!entry.card?.isConnected) {
+            return false;
+          }
+
+          return waitForShortToDisappear(entry.card);
+        })
+      );
+
+      results.forEach((removed, index) => {
+        if (!removed) {
+          return;
         }
+
+        const entry = directRemovals[index];
+        markShortRemoved(entry.card, entry.shortKey, entry.title);
         didRemove = true;
-        notifyProgress("running");
+      });
+    }
+
+    for (const entry of menuRemovals) {
+      if (!onHistoryPage()) {
+        throw new Error("Navigation detected: stopped to avoid clicking outside History.");
+      }
+
+      if (state.stopRequested) {
+        return didRemove;
+      }
+
+      if (!entry.card?.isConnected) {
+        continue;
+      }
+
+      if (entry.shortKey && state.processedShorts.has(entry.shortKey)) {
+        continue;
+      }
+
+      const removed = await clickRemoveViaMenu(entry.card);
+      if (removed) {
+        markShortRemoved(entry.card, entry.shortKey, entry.title);
+        didRemove = true;
       }
     }
 
@@ -343,16 +490,16 @@
       const beforeScrollLeft = scrollContainer?.scrollLeft || 0;
 
       button.click();
-      await sleep(REEL_NEXT_WAIT_MS);
-
-      const afterTransform = itemsTrack?.style?.transform || "";
-      const afterScrollLeft = scrollContainer?.scrollLeft || 0;
-      if (beforeTransform !== afterTransform || beforeScrollLeft !== afterScrollLeft) {
+      const moved = await waitForCondition(() => {
+        const afterTransform = itemsTrack?.style?.transform || "";
+        const afterScrollLeft = scrollContainer?.scrollLeft || 0;
+        return beforeTransform !== afterTransform || beforeScrollLeft !== afterScrollLeft;
+      }, REEL_NEXT_WAIT_MS);
+      if (moved) {
         movedAny = true;
       }
     }
 
-    await sleep(REEL_NEXT_WAIT_MS);
     return movedAny;
   }
 
@@ -378,8 +525,7 @@
       } else {
         roundsWithoutRemoval += 1;
       }
-
-      await sleep(400);
+      await sleep(100);
     }
   }
 
